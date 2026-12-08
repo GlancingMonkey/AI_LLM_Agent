@@ -164,9 +164,12 @@ def test_collaborative_outline_hitl_lifecycle(tmp_path: Path):
 
 
 def test_web_search_to_vector_search_route(tmp_path: Path):
-    """최신 트렌드 웹 검색 요청 시 web_search_agent -> vector_search_agent -> communicator 경로 검증"""
+    """최신 트렌드 웹 검색 요청 시 web_search_agent -> vector_search_agent -> communicator 경로 및 세션 격리 검증"""
     out_dir = str(tmp_path / "outputs_web")
     chroma_dir = str(tmp_path / "chroma_web")
+
+    # 이전 세션이 남긴 outline.md가 디스크에 존재하더라도 새 웹 검색 세션은 검색 요약을 우선 표시해야 함
+    save_outline(out_dir, "# 이전 세션의 목차\n")
 
     res = api_chat(
         ChatRequest(
@@ -179,4 +182,6 @@ def test_web_search_to_vector_search_route(tmp_path: Path):
     agents_executed = [t["agent"] for t in res["tasks"]]
     assert "web_search_agent" in agents_executed
     assert "vector_search_agent" in agents_executed
+    assert "웹 검색 완료" in res["message"] or "벡터 DB 검색" in res["message"]
+    assert "이전 세션의 목차" not in res["message"]
     assert Path(out_dir, "web_results.json").exists()

@@ -336,8 +336,8 @@ def supervisor(state: OutlineState) -> Dict[str, Any]:
     topic = (state.get("topic") or "").strip()
     current_path = state.get("current_path") or "./outputs"
     persist_dir = state.get("persist_dir") or "./chroma_db"
-    outline = (state.get("outline") or "").strip() or get_outline(current_path)
     revision_count = int(state.get("revision_count") or 0)
+    outline = (state.get("outline") or "").strip() or (get_outline(current_path) if revision_count > 0 else "")
 
     user_text = _get_latest_human_text(messages)
     if not topic and user_text and not _is_approval_message(user_text):
@@ -556,7 +556,7 @@ def content_strategist(state: OutlineState) -> Dict[str, Any]:
     persist_dir = state.get("persist_dir") or "./chroma_db"
     revision_count = int(state.get("revision_count") or 0)
 
-    existing_outline = (state.get("outline") or "").strip() or get_outline(current_path)
+    existing_outline = (state.get("outline") or "").strip() or (get_outline(current_path) if revision_count > 0 else "")
     latest_feedback = _get_latest_human_text(messages)
 
     # ChromaDB에 저장된 자료가 있으면 함께 참고
@@ -636,8 +636,8 @@ def communicator(state: OutlineState) -> Dict[str, Any]:
     tasks = [t.model_copy(deep=True) if isinstance(t, Task) else Task(**t) for t in (state.get("tasks") or [])]
     topic = state.get("topic") or ""
     current_path = state.get("current_path") or "./outputs"
-    outline = (state.get("outline") or "").strip() or get_outline(current_path)
     revision_count = int(state.get("revision_count") or 0)
+    outline = (state.get("outline") or "").strip() or (get_outline(current_path) if revision_count > 0 else "")
     latest_user_text = _get_latest_human_text(messages)
 
     # 케이스 A: 직전 턴에서 이미 사용자가 최종 승인 의사를 보낸 경우 즉시 저장 후 완료
@@ -679,11 +679,31 @@ def communicator(state: OutlineState) -> Dict[str, Any]:
     if api_status["warnings"]:
         warning_block = "\n\n> **환경 변수 안내**\n" + "\n".join(f"> - {w}" for w in api_status["warnings"])
 
+    # 직전 노드가 검색 에이전트인 경우 검색 요약을 우선 표시
+    last_msg = messages[-1] if messages else None
+    just_searched = isinstance(last_msg, AIMessage) and last_msg.name in ("vector_search_agent", "web_search_agent")
+
     if revision_count >= MAX_REVISIONS and outline:
         prompt_to_user = (
             f"최대 수정 횟수({MAX_REVISIONS}회)에 도달했습니다. 현재 목차를 최종 확정하시겠습니까?\n\n"
             f"{outline}\n\n"
             f"최종 확정하시려면 **'승인'** 또는 **'최종 확정'**을 입력해 주세요.{warning_block}"
+        )
+    elif just_searched:
+        search_summaries = [
+            str(m.content)
+            for m in messages[-2:]
+            if isinstance(m, AIMessage) and m.name in ("web_search_agent", "vector_search_agent")
+        ]
+        prompt_to_user = (
+            "\n\n".join(search_summaries)
+            + "\n\n---\n"
+            + (
+                "위 최신 검색 자료를 기존 목차에 반영해 수정할까요? 원하시는 수정 지시를 입력해 주세요."
+                if outline
+                else "위 검색 자료를 바탕으로 목차 초안을 작성할까요? 원하시는 방향이나 강조할 챕터를 알려주세요."
+            )
+            + warning_block
         )
     elif outline:
         prompt_to_user = (
@@ -694,23 +714,10 @@ def communicator(state: OutlineState) -> Dict[str, Any]:
             f"이대로 최종 확정하시려면 **'승인'** 또는 **'최종 확정'**을 입력해 주세요.{warning_block}"
         )
     else:
-        # 검색 결과만 있거나 주제가 불명확한 경우
-        last_ai = ""
-        for msg in reversed(messages):
-            if isinstance(msg, AIMessage) and msg.name in ("vector_search_agent", "web_search_agent"):
-                last_ai = str(msg.content)
-                break
-        if last_ai:
-            prompt_to_user = (
-                f"{last_ai}\n\n"
-                f"---\n"
-                f"위 자료를 바탕으로 목차 초안을 작성할까요? 원하시는 방향이나 강조할 챕터를 알려주세요.{warning_block}"
-            )
-        else:
-            prompt_to_user = (
-                "어떤 주제로 목차를 작성하고 싶으신가요? 대상 독자, 목적, 포함하고 싶은 핵심 키워드를 알려주시면 "
-                f"자료 조사 및 목차 초안을 구성해 드리겠습니다.{warning_block}"
-            )
+        prompt_to_user = (
+            "어떤 주제로 목차를 작성하고 싶으신가요? 대상 독자, 목적, 포함하고 싶은 핵심 키워드를 알려주시면 "
+            f"자료 조사 및 목차 초안을 구성해 드리겠습니다.{warning_block}"
+        )
 
     # Human-in-the-Loop: interrupt()로 실행을 일시 정지하고 사용자 피드백/승인 대기
     user_feedback = interrupt(
